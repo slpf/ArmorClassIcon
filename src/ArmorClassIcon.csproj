@@ -1,26 +1,16 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
     <PropertyGroup>
-        <TargetFramework>netstandard21</TargetFramework>
+        <TargetFramework>net10.0</TargetFramework>
         <OutputType>Library</OutputType>
         <LangVersion>latest</LangVersion>
+        <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     </PropertyGroup>
 
     <PropertyGroup Condition="'$(Configuration)'=='Release'">
         <DebugType>embedded</DebugType>
         <Optimize>true</Optimize>
         <DefineConstants>TRACE</DefineConstants>
-    </PropertyGroup>
-
-    <PropertyGroup>
-        <SPTRefDir>../../../deps</SPTRefDir>
-
-        <AssemblySearchPaths>
-            $(SPTRefDir)/core;
-            $(SPTRefDir)/plugins/spt;
-            $(SPTRefDir)/managed;
-            $(AssemblySearchPaths);
-        </AssemblySearchPaths>
     </PropertyGroup>
 
     <PropertyGroup>
@@ -33,39 +23,19 @@
     </PropertyGroup>
 
     <ItemGroup>
-        <Reference Include="0Harmony">
-            <Private>false</Private>
-        </Reference>
-        <Reference Include="BepInEx">
-            <Private>false</Private>
-        </Reference>
-    </ItemGroup>
+        <PackageReference Include="BepInEx.Unity.IL2CPP"
+                          Version="6.0.0-be.94"
+                          IncludeAssets="compile"
+                          PrivateAssets="all" />
 
-    <ItemGroup>
-        <Reference Include="spt-reflection">
-            <Private>false</Private>
-        </Reference>
-    </ItemGroup>
+        <PackageReference Include="EscapeFromTushonka.GameLibs"
+                          Version="1.3.5.1-48982.8"
+                          PrivateAssets="all" />
 
-    <ItemGroup>
-        <Reference Include="Assembly-CSharp">
-            <Private>false</Private>
-        </Reference>
-        <Reference Include="ItemComponent.Types">
-            <Private>false</Private>
-        </Reference>
-        <Reference Include="UnityEngine">
-            <Private>false</Private>
-        </Reference>
-        <Reference Include="UnityEngine.CoreModule">
-            <Private>false</Private>
-        </Reference>
-        <Reference Include="UnityEngine.UI">
-            <Private>false</Private>
-        </Reference>
-        <Reference Include="UnityEngine.UIModule">
-            <Private>false</Private>
-        </Reference>
+        <PackageReference Include="SPTushonka.Modules"
+                          Version="5.0.0"
+                          IncludeAssets="compile"
+                          PrivateAssets="all" />
     </ItemGroup>
 
     <Target Name="CopyToBuildFolder" AfterTargets="Build">

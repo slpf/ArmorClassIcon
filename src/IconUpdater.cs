@@ -1,9 +1,9 @@
 using System.Collections.Generic;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using EFT.InventoryLogic;
 using EFT.UI.DragAndDrop;
 using EFT.Utilities;
+using Il2CppInterop.Runtime;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -20,22 +20,54 @@ public static class IconUpdater
 
     private const float BadgeGap = 1.5f;
     private const float BadgePadding = 3f;
+    private const string BadgeObjectName = "ArmorClassBadge";
+    private const string DynamicBadgeObjectName = "ArmorClassDynamicBadge";
     private const float TraderBadgeScale = 0.9f;
     private const float FleaBadgeScale = 0.75f;
     private const float BadgeTopReserveRatio = 1.5f;
+    private const long CacheCleanupInterval = 30_000;
+    private const long HierarchyRecheckInterval = 10_000;
 
-    private static readonly ConditionalWeakTable<ItemViewStats, List<Image>> CloneCache = new();
-    private static readonly ConditionalWeakTable<GridItemView, List<Image>> BadgeCache = new();
-    private static readonly ConditionalWeakTable<ItemViewStats, StrongBox<Vector2>> IconBaseSizes = new();
-    private static readonly ConditionalWeakTable<Canvas,
-        Dictionary<(EItemViewType? Context, System.Type ViewClass), float>> ReferenceIconHeights = new();
+    private sealed class BadgePool(Transform parent)
+    {
+        public readonly Transform Parent = parent;
+        public readonly List<Image> Badges = new();
+        public int ChildCount = -1;
+        public long NextHierarchyCheck;
+    }
+
+    private sealed class CloneOwners(GridItemView view)
+    {
+        public readonly GridItemView View = view;
+        public readonly List<Transform> Parents = new();
+        public int ChildCount = -1;
+        public long NextHierarchyCheck;
+    }
+
+    private static readonly Dictionary<int, BadgePool> CloneCache = new();
+    private static readonly Dictionary<int, BadgePool> BadgeCache = new();
+    private static readonly Dictionary<int, CloneOwners> CloneOwnerCache = new();
+    private static long _nextCacheCleanup;
+
+    private static readonly Dictionary<int, (Canvas Canvas,
+        Dictionary<(EItemViewType? Context, System.Type ViewClass), float> Heights)> ReferenceIconHeights = new();
 
     public static void Apply(GridItemView view, ItemViewStats stats, Item item, bool examined)
     {
-        Image icon = stats != null ? stats._armorClassIcon : null;
+        CleanupCachesIfNeeded();
 
-        HideClones(stats);
-        HideBadges(view);
+        Image icon = stats != null ? stats._armorClassIcon : null;
+        var cloneParent = icon != null ? icon.transform.parent : null;
+        var clones = GetAndHidePool(CloneCache, cloneParent, BadgeObjectName);
+        var badges = GetAndHidePool(BadgeCache, view != null ? view.transform : null, DynamicBadgeObjectName);
+
+        if (view != null)
+        {
+            if (cloneParent != null)
+                RememberCloneParent(view, cloneParent);
+            else
+                HideRemainingClones(view);
+        }
 
         if (item is ArmorPlate) return;
 
@@ -56,13 +88,13 @@ public static class IconUpdater
 
         if (icon != null)
         {
-            ShowBadges(view, stats, icon, classes, mode, examined);
+            ShowBadges(view, icon, clones, classes, mode, examined);
             return;
         }
 
         if (view == null) return;
 
-        ShowDynamicBadges(view, classes, examined);
+        ShowDynamicBadges(view, badges, classes, examined);
     }
 
     private static List<int> CollectClasses(Item item, IconDisplayMode mode)
@@ -146,19 +178,12 @@ public static class IconUpdater
         }
     }
 
-    private static void ShowBadges(GridItemView view, ItemViewStats stats, Image icon, List<int> classes,
-        IconDisplayMode mode,
-        bool examined)
+    private static void ShowBadges(GridItemView view, Image icon, BadgePool pool,
+        List<int> classes, IconDisplayMode mode, bool examined)
     {
-        if (!IconBaseSizes.TryGetValue(stats, out var box))
-        {
-            var size = icon.rectTransform.sizeDelta;
-
-            if (size.x > 0f && size.y > 0f) IconBaseSizes.Add(stats, new StrongBox<Vector2>(size));
-        }
-
-        IconBaseSizes.TryGetValue(stats, out box);
-        var baseSize = box != null ? box.Value : icon.rectTransform.rect.size;
+        var baseSize = icon.rectTransform.sizeDelta;
+        if (baseSize.x <= 0f || baseSize.y <= 0f)
+            baseSize = icon.rectTransform.rect.size;
 
         StoreReferenceIconHeight(view, icon, baseSize);
 
@@ -166,17 +191,13 @@ public static class IconUpdater
 
         ShowBadge(icon, icon, classes[0], 0, examined, vertical, baseSize);
 
-        if (!CloneCache.TryGetValue(stats, out var clones))
-        {
-            clones = new List<Image>();
-            CloneCache.Add(stats, clones);
-        }
+        if (pool == null) return;
 
-        clones.RemoveAll(c => c == null);
-
+        var clones = pool.Badges;
         for (var i = 1; i < classes.Count; i++)
         {
-            while (clones.Count < i) clones.Add(CreateClone(icon));
+            while (clones.Count < i)
+                AddToPool(pool, CreateClone(icon));
 
             ShowBadge(icon, clones[i - 1], classes[i], i, examined, vertical, baseSize);
         }
@@ -199,31 +220,169 @@ public static class IconUpdater
 
     private static Image CreateClone(Image original)
     {
-        var clone = Object.Instantiate(original, original.transform.parent);
+        Image clone = Object.Instantiate(original, original.transform.parent);
+        clone.gameObject.name = BadgeObjectName;
         clone.gameObject.SetActive(false);
         return clone;
     }
 
-    private static void HideClones(ItemViewStats stats)
+    private static BadgePool GetAndHidePool(Dictionary<int, BadgePool> cache, Transform parent, string objectName)
     {
-        if (stats == null) return;
-        if (!CloneCache.TryGetValue(stats, out var clones)) return;
+        if (parent == null) return null;
 
-        foreach (var clone in clones)
-            if (clone != null)
-                clone.gameObject.SetActive(false);
-    }
-
-    private static void ShowDynamicBadges(GridItemView view, List<int> classes, bool examined)
-    {
-        if (!BadgeCache.TryGetValue(view, out var badges))
+        var id = parent.GetInstanceID();
+        if (!cache.TryGetValue(id, out var pool) || pool.Parent != parent)
         {
-            badges = new List<Image>();
-            BadgeCache.Add(view, badges);
+            pool = new BadgePool(parent);
+            cache[id] = pool;
         }
 
-        badges.RemoveAll(b => b == null);
+        var childCount = parent.childCount;
+        var now = System.Environment.TickCount64;
+        var rebuild = pool.ChildCount != childCount || now >= pool.NextHierarchyCheck;
 
+        if (!rebuild)
+        {
+            foreach (var badge in pool.Badges)
+            {
+                if (badge == null || badge.transform.parent != parent)
+                {
+                    rebuild = true;
+                    break;
+                }
+            }
+        }
+
+        if (rebuild)
+        {
+            pool.Badges.Clear();
+            for (var i = 0; i < childCount; i++)
+            {
+                var child = parent.GetChild(i);
+                if (child == null || child.gameObject.name != objectName) continue;
+
+                var badge = child.GetComponent<Image>();
+                if (badge != null) pool.Badges.Add(badge);
+            }
+
+            pool.ChildCount = childCount;
+            pool.NextHierarchyCheck = now + HierarchyRecheckInterval;
+        }
+
+        foreach (var badge in pool.Badges)
+            badge.gameObject.SetActive(false);
+
+        return pool;
+    }
+
+    private static void AddToPool(BadgePool pool, Image badge)
+    {
+        pool.Badges.Add(badge);
+        pool.ChildCount = pool.Parent.childCount;
+    }
+
+    private static CloneOwners GetCloneOwners(GridItemView view)
+    {
+        var id = view.GetInstanceID();
+        if (!CloneOwnerCache.TryGetValue(id, out var owners) || owners.View != view)
+        {
+            owners = new CloneOwners(view);
+            CloneOwnerCache[id] = owners;
+        }
+
+        return owners;
+    }
+
+    private static void RememberCloneParent(GridItemView view, Transform parent)
+    {
+        var owners = GetCloneOwners(view);
+        bool found = false;
+
+        for (var i = owners.Parents.Count - 1; i >= 0; i--)
+        {
+            var previous = owners.Parents[i];
+            if (previous == parent)
+            {
+                found = true;
+                continue;
+            }
+
+            if (previous == null || previous.GetComponentInParent<GridItemView>(true) != view)
+            {
+                owners.Parents.RemoveAt(i);
+                owners.ChildCount = -1;
+                continue;
+            }
+
+            GetAndHidePool(CloneCache, previous, BadgeObjectName);
+        }
+
+        if (!found)
+        {
+            owners.Parents.Add(parent);
+            owners.ChildCount = -1;
+        }
+    }
+
+    private static void HideRemainingClones(GridItemView view)
+    {
+        var owners = GetCloneOwners(view);
+        var root = view.transform;
+        var childCount = root.childCount;
+        var now = System.Environment.TickCount64;
+        var rebuild = owners.ChildCount != childCount || now >= owners.NextHierarchyCheck;
+
+        for (var i = owners.Parents.Count - 1; i >= 0; i--)
+        {
+            var parent = owners.Parents[i];
+            if (parent != null && parent.IsChildOf(root)) continue;
+            owners.Parents.RemoveAt(i);
+            rebuild = true;
+        }
+
+        if (rebuild)
+        {
+            owners.Parents.Clear();
+            foreach (var badge in view.GetComponentsInChildren<Image>(true))
+            {
+                if (badge == null || badge.gameObject.name != BadgeObjectName) continue;
+                if (badge.GetComponentInParent<GridItemView>(true) != view) continue;
+
+                var parent = badge.transform.parent;
+                if (parent != null && !owners.Parents.Exists(existing => existing == parent))
+                    owners.Parents.Add(parent);
+            }
+
+            owners.ChildCount = childCount;
+            owners.NextHierarchyCheck = now + HierarchyRecheckInterval;
+        }
+
+        foreach (var parent in owners.Parents)
+            GetAndHidePool(CloneCache, parent, BadgeObjectName);
+    }
+
+    private static void CleanupCachesIfNeeded()
+    {
+        var now = System.Environment.TickCount64;
+        if (now < _nextCacheCleanup) return;
+        _nextCacheCleanup = now + CacheCleanupInterval;
+
+        RemoveDeadEntries(CloneCache, entry => entry.Parent == null);
+        RemoveDeadEntries(BadgeCache, entry => entry.Parent == null);
+        RemoveDeadEntries(CloneOwnerCache, entry => entry.View == null);
+        RemoveDeadEntries(ReferenceIconHeights, entry => entry.Canvas == null);
+    }
+
+    private static void RemoveDeadEntries<T>(Dictionary<int, T> cache, System.Func<T, bool> isDead)
+    {
+        foreach (var entry in cache)
+            if (isDead(entry.Value)) cache.Remove(entry.Key);
+    }
+
+    private static void ShowDynamicBadges(GridItemView view, BadgePool pool, List<int> classes, bool examined)
+    {
+        if (pool == null) return;
+        var badges = pool.Badges;
         var flea = IsFleaView(view);
 
         var sprites = new Sprite[classes.Count];
@@ -246,7 +405,7 @@ public static class IconUpdater
         {
             if (sprites[i] == null) continue;
 
-            while (badges.Count <= i) badges.Add(CreateBadge(view));
+            while (badges.Count <= i) AddToPool(pool, CreateBadge(view));
 
             var size = sizes[i];
 
@@ -266,9 +425,10 @@ public static class IconUpdater
         Canvas canvas = GetRootCanvas(view);
 
         if (canvas != null && viewScale > 0.0001f && sprite.rect.height > 0f
-            && ReferenceIconHeights.TryGetValue(canvas,
-                out Dictionary<(EItemViewType? Context, System.Type ViewClass), float> heights))
+            && ReferenceIconHeights.TryGetValue(canvas.GetInstanceID(), out var cached)
+            && cached.Canvas == canvas)
         {
+            var heights = cached.Heights;
             BadgeLayout layout = ResolveBadgeLayout(view);
             EItemViewType? context = view.ItemContext?.ViewType;
             bool exactMatch = heights.TryGetValue((context, view.GetType()), out float worldHeight);
@@ -326,9 +486,14 @@ public static class IconUpdater
 
         if (canvas == null || worldHeight <= 0.0001f || float.IsNaN(worldHeight) || float.IsInfinity(worldHeight)) return;
 
-        Dictionary<(EItemViewType? Context, System.Type ViewClass), float> heights =
-            ReferenceIconHeights.GetOrCreateValue(canvas);
-        heights[(view.ItemContext?.ViewType, view.GetType())] = worldHeight;
+        var id = canvas.GetInstanceID();
+        if (!ReferenceIconHeights.TryGetValue(id, out var cached) || cached.Canvas != canvas)
+        {
+            cached = (canvas, new Dictionary<(EItemViewType? Context, System.Type ViewClass), float>());
+            ReferenceIconHeights[id] = cached;
+        }
+
+        cached.Heights[(view.ItemContext?.ViewType, view.GetType())] = worldHeight;
     }
 
     private static Canvas GetRootCanvas(Component component)
@@ -382,7 +547,7 @@ public static class IconUpdater
 
     private static Image CreateBadge(GridItemView view)
     {
-        var badge = new GameObject("ArmorClassBadge", typeof(Image)).GetComponent<Image>();
+        Image badge = new GameObject(DynamicBadgeObjectName, Il2CppType.Of<Image>()).GetComponent<Image>();
         badge.raycastTarget = false;
         badge.preserveAspect = true;
         badge.transform.SetParent(view.transform, false);
@@ -394,16 +559,6 @@ public static class IconUpdater
 
         badge.gameObject.SetActive(false);
         return badge;
-    }
-
-    private static void HideBadges(GridItemView view)
-    {
-        if (view == null) return;
-        if (!BadgeCache.TryGetValue(view, out var badges)) return;
-
-        foreach (var badge in badges)
-            if (badge != null)
-                badge.gameObject.SetActive(false);
     }
 
     private static bool IsKnownType(Item item)

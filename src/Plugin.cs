@@ -1,7 +1,10 @@
+using System;
 using System.Reflection;
 using ArmorClassIcon;
 using ArmorClassIcon.Patches;
 using BepInEx;
+using BepInEx.Unity.IL2CPP;
+using UnityEngine;
 
 [assembly: AssemblyProduct(ModInfo.Name)]
 [assembly: AssemblyTitle(ModInfo.Name)]
@@ -14,16 +17,22 @@ using BepInEx;
 namespace ArmorClassIcon;
 
 [BepInPlugin(ModInfo.Guid, ModInfo.ClientName, ModInfo.Version)]
-public class Plugin : BaseUnityPlugin
+[BepInDependency("com.sptushonka.core")]
+public class Plugin : BasePlugin
 {
-    private void Awake()
+    public override void Load()
     {
         Settings.Init(Config);
-
+        
         new ItemViewStatsPatch().Enable();
         new GridItemViewPatch().Enable();
+        
+        AddComponent<LateUpdateComponent>();
     }
+}
 
+public class LateUpdateComponent(IntPtr pointer) : MonoBehaviour(pointer)
+{
     private void LateUpdate()
     {
         ItemViewStatsPatch.RefreshIfRequested();

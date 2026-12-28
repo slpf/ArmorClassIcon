@@ -3,7 +3,7 @@ using System.Threading;
 using EFT.InventoryLogic;
 using EFT.UI.DragAndDrop;
 using HarmonyLib;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Patching;
 using UnityEngine;
 
 namespace ArmorClassIcon.Patches;
@@ -50,8 +50,6 @@ public class ItemViewStatsPatch : ModulePatch
     {
         foreach (GridItemView view in Object.FindObjectsOfType<GridItemView>())
         {
-            if (view.Item == null) continue;
-
             IconUpdater.Apply(view, view.BottomPanel?.ItemViewStats, view.Item, view.Examined);
         }
     }

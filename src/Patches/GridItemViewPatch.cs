@@ -1,7 +1,7 @@
 using System.Reflection;
 using EFT.UI.DragAndDrop;
 using HarmonyLib;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Patching;
 
 namespace ArmorClassIcon.Patches;
 
@@ -15,8 +15,6 @@ public class GridItemViewPatch : ModulePatch
     [PatchPostfix]
     public static void Postfix(GridItemView __instance)
     {
-        if (__instance.Item == null) return;
-
         IconUpdater.Apply(__instance, __instance.BottomPanel?.ItemViewStats, __instance.Item, __instance.Examined);
     }
 }
