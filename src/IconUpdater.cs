@@ -69,7 +69,7 @@ public static class IconUpdater
                 HideRemainingClones(view);
         }
 
-        if (item is ArmorPlate) return;
+        if (item is ArmorPlate && icon != null) return;
 
         if (icon != null) icon.gameObject.SetActive(false);
 
@@ -563,7 +563,7 @@ public static class IconUpdater
 
     private static bool IsKnownType(Item item)
     {
-        return item is Armor or Headwear or Vest or Visors or FaceCover or ArmoredEquipment;
+        return item is Armor or Headwear or Vest or Visors or FaceCover or ArmoredEquipment or ArmorPlate;
     }
 
     private static bool IsEnabled(Item item)
@@ -575,6 +575,7 @@ public static class IconUpdater
             Vest => Settings.EnableArmoredRigs.Value,
             Visors => Settings.EnableVisors.Value,
             FaceCover => Settings.EnableFaceCovers.Value,
+            ArmorPlate => Settings.EnableBodyArmor.Value,
             ArmoredEquipment => Settings.EnableAccessories.Value,
             _ => false
         };
